@@ -20,6 +20,7 @@ import (
 	"testing"
 
 	commonv1alpha1 "github.com/GoogleCloudPlatform/elcarro-oracle-operator/common/api/v1alpha1"
+	"github.com/GoogleCloudPlatform/elcarro-oracle-operator/oracle/api/v1alpha1"
 	"github.com/GoogleCloudPlatform/elcarro-oracle-operator/oracle/pkg/k8s"
 	"github.com/go-logr/logr"
 	corev1 "k8s.io/api/core/v1"
@@ -249,4 +250,30 @@ func makePvcs(list []shortDisk) []corev1.PersistentVolumeClaim {
 	}
 
 	return ret
+}
+
+func TestValidateSpec(t *testing.T) {
+	validRS := &v1alpha1.ReplicationSettings{PrimaryHost: "10.0.0.5", PrimaryPort: 1521, PrimaryServiceName: "GCLOUD.gke"}
+	tests := []struct {
+		name    string
+		spec    v1alpha1.InstanceSpec
+		wantErr bool
+	}{
+		{name: "valid defaults", spec: v1alpha1.InstanceSpec{CDBName: "GCLOUD", DBUniqueName: "GCLOUD_1$#", ReplicationSettings: validRS}},
+		{name: "valid IPv6 primaryHost", spec: v1alpha1.InstanceSpec{DBUniqueName: "GCLOUD_1", ReplicationSettings: &v1alpha1.ReplicationSettings{PrimaryHost: "::1", PrimaryPort: 1521, PrimaryServiceName: "ORCL"}}},
+		{name: "injection in DBUniqueName", spec: v1alpha1.InstanceSpec{DBUniqueName: "X';\nhost id;\nedit database 'X"}, wantErr: true},
+		{name: "DBUniqueName exceeds 30 chars", spec: v1alpha1.InstanceSpec{DBUniqueName: "A123456789012345678901234567890"}, wantErr: true},
+		{name: "injection in primaryHost", spec: v1alpha1.InstanceSpec{DBUniqueName: "GCLOUD_1", ReplicationSettings: &v1alpha1.ReplicationSettings{PrimaryHost: "10.0.0.5'; host id", PrimaryPort: 1521, PrimaryServiceName: "ORCL"}}, wantErr: true},
+		{name: "leading dash primaryHost", spec: v1alpha1.InstanceSpec{DBUniqueName: "GCLOUD_1", ReplicationSettings: &v1alpha1.ReplicationSettings{PrimaryHost: "-silent", PrimaryPort: 1521, PrimaryServiceName: "ORCL"}}, wantErr: true},
+		{name: "invalid primaryPort", spec: v1alpha1.InstanceSpec{DBUniqueName: "GCLOUD_1", ReplicationSettings: &v1alpha1.ReplicationSettings{PrimaryHost: "10.0.0.5", PrimaryPort: 0, PrimaryServiceName: "ORCL"}}, wantErr: true},
+		{name: "injection in primaryServiceName", spec: v1alpha1.InstanceSpec{DBUniqueName: "GCLOUD_1", ReplicationSettings: &v1alpha1.ReplicationSettings{PrimaryHost: "10.0.0.5", PrimaryPort: 1521, PrimaryServiceName: "ORCL'\nhost id"}}, wantErr: true},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			err := validateSpec(&v1alpha1.Instance{Spec: tc.spec})
+			if (err != nil) != tc.wantErr {
+				t.Errorf("validateSpec() err = %v, wantErr = %v", err, tc.wantErr)
+			}
+		})
+	}
 }

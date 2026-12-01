@@ -216,6 +216,17 @@ func (task *setUpDataGuardTask) ensureDataGuardBrokerEnable(ctx context.Context)
 }
 
 func (task *setUpDataGuardTask) ensureDGConfigExists(ctx context.Context) error {
+	if err := validatePrimary(task.primary); err != nil {
+		return fmt.Errorf("ensureDGConfigExists: %w", err)
+	}
+	if err := validateStandby(task.standby, true); err != nil {
+		return fmt.Errorf("ensureDGConfigExists: %w", err)
+	}
+	primaryConnID := connect.EZ("", "", task.primary.Host, strconv.Itoa(task.primary.Port), task.primary.Service, false)
+	standbyConnID := connect.EZ("", "", task.standby.Host, strconv.Itoa(task.standby.Port), task.primary.Service, false)
+	if err := validateConnectIdentifier(standbyConnID); err != nil {
+		return fmt.Errorf("ensureDGConfigExists: %w", err)
+	}
 	// always try standby config first, so that we do not need password
 	if task.standbyDg.exists(ctx) || task.primaryDg.exists(ctx) {
 		return nil
@@ -231,7 +242,13 @@ func (task *setUpDataGuardTask) ensureDGConfigExists(ctx context.Context) error 
 	if err != nil {
 		return fmt.Errorf("ensureDGConfigExists: Error while fetching primary db unique name: %v", err)
 	}
+	if len(vals) == 0 {
+		return fmt.Errorf("ensureDGConfigExists: empty primary db unique name")
+	}
 	primaryUniqueName := vals[0]
+	if err := validateDBUniqueName(primaryUniqueName); err != nil {
+		return fmt.Errorf("ensureDGConfigExists: %w", err)
+	}
 
 	passwd, err := task.primary.PasswordAccessor.Get(ctx)
 	if err != nil {
@@ -242,12 +259,11 @@ func (task *setUpDataGuardTask) ensureDGConfigExists(ctx context.Context) error 
 			fmt.Sprintf("create configuration %s as primary database is %s connect identifier is '%s'",
 				defaultDGConfigName,
 				primaryUniqueName,
-				connect.EZ("", "", task.primary.Host, strconv.Itoa(task.primary.Port), task.primary.Service, false),
+				primaryConnID,
 			),
 			fmt.Sprintf("add database %s as connect identifier is '%s' maintained as physical",
 				task.standby.DBUniqueName,
-				// in data migration, standby listener will reuse primary service name
-				connect.EZ("", "", task.standby.Host, strconv.Itoa(task.standby.Port), task.primary.Service, false),
+				standbyConnID,
 			),
 			// the task will not reconcile DG enable state, users can disable DG.
 			// the task only enable the configuration created by itself.
@@ -263,6 +279,16 @@ func (task *setUpDataGuardTask) ensureDGConfigExists(ctx context.Context) error 
 }
 
 func (task *setUpDataGuardTask) ensureDGConfigStandbyMatch(ctx context.Context) error {
+	if err := validatePrimary(task.primary); err != nil {
+		return fmt.Errorf("ensureDGConfigStandbyMatch: %w", err)
+	}
+	if err := validateStandby(task.standby, true); err != nil {
+		return fmt.Errorf("ensureDGConfigStandbyMatch: %w", err)
+	}
+	standbyConnID := connect.EZ("", "", task.standby.Host, strconv.Itoa(task.standby.Port), task.primary.Service, false)
+	if err := validateConnectIdentifier(standbyConnID); err != nil {
+		return fmt.Errorf("ensureDGConfigStandbyMatch: %w", err)
+	}
 	if !task.standbyDg.exists(ctx) {
 		// handle the scenario that primary created, but add standby failed in the previous run.
 		klog.InfoS("downloading password file to standby")
@@ -277,8 +303,7 @@ func (task *setUpDataGuardTask) ensureDGConfigStandbyMatch(ctx context.Context) 
 			Scripts: []string{
 				fmt.Sprintf("add database %s as connect identifier is '%s' maintained as physical",
 					task.standby.DBUniqueName,
-					// in data migration, standby listener will reuse primary service name
-					connect.EZ("", "", task.standby.Host, strconv.Itoa(task.standby.Port), task.primary.Service, false),
+					standbyConnID,
 				),
 				// the task will not reconcile DG enable state, users can disable DG.
 				// the task only enable the configuration created by itself.
