@@ -737,6 +737,20 @@ func (s *Server) dataPumpExport(ctx context.Context, req *dbdpb.DataPumpExportRe
 	if len(req.ObjectType) != 0 {
 		dmpObjectType = req.ObjectType
 	}
+	if !strings.EqualFold(dmpObjectType, "SCHEMAS") && !strings.EqualFold(dmpObjectType, "TABLES") {
+		return nil, fmt.Errorf("dataPumpExport: unsupported object type %q", dmpObjectType)
+	}
+	if strings.ContainsAny(req.Objects, "\n\r\x00") {
+		return nil, fmt.Errorf("dataPumpExport: objects must not contain control characters")
+	}
+	if strings.ContainsAny(req.FlashbackTime, "\"\n\r\x00") {
+		return nil, fmt.Errorf("dataPumpExport: flashback time must not contain quotes or control characters")
+	}
+	for _, param := range req.CommandParams {
+		if strings.ContainsAny(param, "\n\r\x00") {
+			return nil, fmt.Errorf("dataPumpExport: command parameter must not contain control characters")
+		}
+	}
 
 	pdbPath := fmt.Sprintf(consts.PDBPathPrefix, consts.DataMount, s.databaseSid.val, strings.ToUpper(req.PdbName))
 	dmpPath := filepath.Join(pdbPath, consts.DpdumpDir.Linux, dmpFile) // full path
@@ -802,6 +816,11 @@ func (s *Server) dataPumpExport(ctx context.Context, req *dbdpb.DataPumpExportRe
 
 // writeParFile writes data pump export parameter file in parPath.
 func writeParFile(parPath string, params []string) error {
+	for _, param := range params {
+		if strings.ContainsAny(param, "\n\r\x00") {
+			return fmt.Errorf("writeParFile: parameter contains forbidden control characters")
+		}
+	}
 	f, err := os.Create(parPath)
 	if err != nil {
 		return err

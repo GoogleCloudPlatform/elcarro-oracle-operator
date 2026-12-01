@@ -16,6 +16,7 @@ package dbdaemon
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"io/ioutil"
@@ -526,4 +527,66 @@ func TestApplyDataPatch(t *testing.T) {
 		t.Fatalf("error s.osUtil.(*mockOsUtil).commands %v", s.osUtil.(*mockOsUtil).commands)
 	}
 
+}
+
+func TestWriteParFile(t *testing.T) {
+	dir := t.TempDir()
+	okPath := filepath.Join(dir, "ok.par")
+	if err := writeParFile(okPath, []string{"SCHEMAS=SCOTT,HR", "DIRECTORY=D"}); err != nil {
+		t.Fatalf("writeParFile(valid) unexpected error: %v", err)
+	}
+	for _, bad := range []string{"SCHEMAS=SCOTT\nFULL=Y", "SCHEMAS=SCOTT\rFULL=Y", "SCHEMAS=SCOTT\x00FULL=Y"} {
+		badPath := filepath.Join(dir, "bad.par")
+		if err := writeParFile(badPath, []string{bad}); err == nil {
+			t.Errorf("writeParFile(%q) succeeded, want error", bad)
+		}
+		if _, err := os.Stat(badPath); !os.IsNotExist(err) {
+			t.Errorf("writeParFile(%q) created file on rejected input", bad)
+		}
+	}
+}
+
+func TestDataPumpExportRejectsParfileInjection(t *testing.T) {
+	ctx := context.Background()
+	s, err := NewMockServer(ctx, "")
+	if err != nil {
+		t.Fatalf("NewMockServer() failed: %v", err)
+	}
+	origNewDB := newDB
+	dbOpened := false
+	newDB = func(string, string) (oracleDatabase, error) {
+		dbOpened = true
+		return nil, errors.New("sentinel db open")
+	}
+	t.Cleanup(func() { newDB = origNewDB })
+
+	cases := []struct {
+		name      string
+		req       *dbdpb.DataPumpExportRequest
+		errSubstr string
+	}{
+		{"newline in objects", &dbdpb.DataPumpExportRequest{PdbName: "PDB1", ObjectType: "Schemas", Objects: "SCOTT\nFULL=Y"}, "objects"},
+		{"unsupported object type", &dbdpb.DataPumpExportRequest{PdbName: "PDB1", ObjectType: "FULL", Objects: "Y"}, "unsupported object type"},
+		{"quote in flashbackTime", &dbdpb.DataPumpExportRequest{PdbName: "PDB1", ObjectType: "Schemas", Objects: "SCOTT", FlashbackTime: `SYSTIMESTAMP" FULL=Y`}, "flashback time"},
+		{"newline in commandParams", &dbdpb.DataPumpExportRequest{PdbName: "PDB1", ObjectType: "Schemas", Objects: "SCOTT", CommandParams: []string{"METRICS=YES\nFULL=Y"}}, "command parameter"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			dbOpened = false
+			_, err := s.dataPumpExport(ctx, tc.req)
+			if err == nil || !strings.Contains(err.Error(), tc.errSubstr) {
+				t.Fatalf("dataPumpExport() err = %v, want substring %q", err, tc.errSubstr)
+			}
+			if dbOpened {
+				t.Errorf("dataPumpExport() reached DB setup for invalid input")
+			}
+		})
+	}
+
+	// Verify valid request passes upfront validation and reaches DB setup.
+	dbOpened = false
+	_, err = s.dataPumpExport(ctx, &dbdpb.DataPumpExportRequest{PdbName: "PDB1", ObjectType: "Schemas", Objects: "SCOTT,HR"})
+	if err == nil || !strings.Contains(err.Error(), "failed to alter user") || !dbOpened {
+		t.Fatalf("dataPumpExport(valid) err = %v, dbOpened = %v, want DB setup sentinel", err, dbOpened)
+	}
 }

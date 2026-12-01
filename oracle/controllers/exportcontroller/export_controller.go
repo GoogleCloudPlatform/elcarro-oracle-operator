@@ -164,8 +164,24 @@ func (r *ExportReconciler) handleNotStartedExport(ctx context.Context, log logr.
 		return ctrl.Result{}, fmt.Errorf("instance names in Export and Database specs do not match:"+
 			" %q != %q", exp.Spec.Instance, db.Spec.Instance)
 	}
+	if exp.Spec.ExportObjectType != "" &&
+		!strings.EqualFold(exp.Spec.ExportObjectType, "Schemas") &&
+		!strings.EqualFold(exp.Spec.ExportObjectType, "Tables") {
+		msg := fmt.Sprintf("unsupported export object type %q: must be Schemas or Tables", exp.Spec.ExportObjectType)
+		expWrapper.setState(k8s.ExportFailed, msg)
+		r.Recorder.Event(exp, corev1.EventTypeWarning, k8s.ExportFailed, msg)
+		return ctrl.Result{}, nil
+	}
 	if len(exp.Spec.ExportObjects) == 0 {
 		return ctrl.Result{}, fmt.Errorf("no object to export, exportObjects: %v", exp.Spec.ExportObjects)
+	}
+	for _, obj := range exp.Spec.ExportObjects {
+		if strings.ContainsAny(obj, "\n\r\x00") {
+			msg := fmt.Sprintf("invalid export object %q: must not contain control characters", obj)
+			expWrapper.setState(k8s.ExportFailed, msg)
+			r.Recorder.Event(exp, corev1.EventTypeWarning, k8s.ExportFailed, msg)
+			return ctrl.Result{}, nil
+		}
 	}
 
 	dbReady := k8s.ConditionStatusEquals(
