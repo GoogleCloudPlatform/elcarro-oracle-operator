@@ -22,5 +22,3 @@ rules:
   - backups/status
   verbs:
   - get
-  - patch
-  - update

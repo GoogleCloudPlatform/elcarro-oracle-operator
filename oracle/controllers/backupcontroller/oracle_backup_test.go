@@ -159,3 +159,47 @@ func TestPhysicalBackupStatus(t *testing.T) {
 		})
 	}
 }
+
+func TestPhysicalBackupTagValidation(t *testing.T) {
+	const badTag = "x'; host 'id'; delete noprompt backup tag='x"
+	ctx := context.Background()
+
+	// Delete rejects tampered BackupTime before calling RunRMAN, and allows valid 14-digit tags.
+	for _, tc := range []struct {
+		name    string
+		tag     string
+		wantErr bool
+		wantCnt int
+	}{
+		{"valid tag", "20260703120000", false, 1},
+		{"tampered tag", badTag, true, 0},
+		{"empty tag", "", true, 0},
+	} {
+		t.Run("delete/"+tc.name, func(t *testing.T) {
+			r, _, _, dbClient := newTestBackupReconciler()
+			b := newBackupWithSpec(v1alpha1.BackupSpec{BackupSpec: commonv1alpha1.BackupSpec{Type: commonv1alpha1.BackupTypePhysical}})
+			b.Status.BackupTime = tc.tag
+			err := (&physicalBackup{r: r, backup: b, log: r.Log}).delete(ctx)
+			if (err != nil) != tc.wantErr {
+				t.Fatalf("delete() err = %v, wantErr = %v", err, tc.wantErr)
+			}
+			if got := dbClient.RunRMANCalledCnt(); got != tc.wantCnt {
+				t.Errorf("RunRMANCalledCnt() = %d, want %d", got, tc.wantCnt)
+			}
+		})
+	}
+
+	// Metadata and create also reject tampered BackupTime before calling dbdaemon.
+	r, _, _, dbClient := newTestBackupReconciler()
+	b := newBackupWithSpec(v1alpha1.BackupSpec{BackupSpec: commonv1alpha1.BackupSpec{Instance: testInstanceName, Type: commonv1alpha1.BackupTypePhysical}})
+	b.Status.BackupTime = badTag
+	if _, err := (&physicalBackup{r: r, backup: b, log: r.Log}).metadata(ctx); err == nil {
+		t.Error("metadata() succeeded on tampered BackupTime")
+	}
+	if err := (&physicalBackup{r: r, backup: b, log: r.Log}).create(ctx); err == nil {
+		t.Error("create() succeeded on tampered BackupTime")
+	}
+	if got := dbClient.RunRMANCalledCnt(); got != 0 {
+		t.Errorf("RunRMANCalledCnt() = %d, want 0", got)
+	}
+}
