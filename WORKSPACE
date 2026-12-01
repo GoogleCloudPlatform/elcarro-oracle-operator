@@ -86,8 +86,11 @@ switched_rules_by_language(
 # == Docker ==
 http_archive(
     name = "io_bazel_rules_docker",
-    sha256 = "b1e80761a8a8243d03ebca8845e9cc1ba6c82ce7c5179ce2b295cd36f7e394bf",
-    urls = ["https://github.com/bazelbuild/rules_docker/releases/download/v0.25.0/rules_docker-v0.25.0.tar.gz"],
+    sha256 = "f6dcb97e992f13bc9effd794e9bb300f06b0dadc88061f81ae68d8d5994be964",
+    urls = [
+        "https://mirror.bazel.build/github.com/bazelbuild/rules_docker/releases/download/v0.26.0/rules_docker-v0.26.0.tar.gz",
+        "https://github.com/bazelbuild/rules_docker/releases/download/v0.26.0/rules_docker-v0.26.0.tar.gz",
+    ],
 )
 
 load(
@@ -149,14 +152,17 @@ container_pull(
     # tag = "latest",
 )
 
+# Pin to Debian 12 because floating distroless/cc:nonroot moved to Debian 13
+# usrmerge (/bin -> usr/bin symlink), which collides with busybox's /bin
+# directory when flattened into //oracle:base_image_with_busybox.
 container_pull(
     name = "distroless",
     registry = "gcr.io",
-    repository = "distroless/cc",  # /base is also an option for glibc+openssl, see https://github.com/GoogleContainerTools/distroless
+    repository = "distroless/cc-debian12",  # /base is also an option for glibc+openssl, see https://github.com/GoogleContainerTools/distroless
     tag = "nonroot",
 )
 
-# Kubebuilder binaries used in controller tests.
+# Kubebuilder envtest binaries used in controller tests.
 http_archive(
     name = "kubebuilder_tools",
     build_file_content = """
@@ -165,9 +171,10 @@ filegroup(
     srcs = glob(["**"]),
     visibility = ["//visibility:public"],
 )""",
-    sha256 = "6d9f0a6ab0119c5060799b4b8cbd0a030562da70b7ad4125c218eaf028c6cc28",
-    strip_prefix = "kubebuilder",
-    urls = ["https://storage.googleapis.com/kubebuilder-tools/kubebuilder-tools-1.24.2-linux-amd64.tar.gz"],
+    patch_cmds = ["mkdir -p bin && mv etcd kube-apiserver kubectl bin/"],
+    sha256 = "4ce08612743df7b43985c5e4da6e1347435f6b7411166ec0de3bafff5d1171a5",
+    strip_prefix = "controller-tools/envtest",
+    urls = ["https://github.com/kubernetes-sigs/controller-tools/releases/download/envtest-v1.24.2/envtest-v1.24.2-linux-amd64.tar.gz"],
 )
 
 http_archive(
