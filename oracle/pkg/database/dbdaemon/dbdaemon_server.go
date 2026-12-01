@@ -2169,19 +2169,54 @@ func (s *Server) FetchServiceImageMetaData(ctx context.Context, req *dbdpb.Fetch
 	return &dbdpb.FetchServiceImageMetaDataResponse{Version: proxyResponse.Version, CdbName: proxyResponse.CdbName, OracleHome: proxyResponse.OracleHome, SeededImage: proxyResponse.SeededImage}, nil
 }
 
+// resolveDownloadPath maps a GCS object key under baseDir to a local path
+// under dest, rejecting path traversal attempts that escape dest.
+func resolveDownloadPath(baseDir, gcsPath, dest string) (string, error) {
+	if dest == "" || gcsPath == "" {
+		return "", fmt.Errorf("downloadFile: object and destination paths must not be empty")
+	}
+	if strings.ContainsRune(baseDir, '\x00') || strings.ContainsRune(gcsPath, '\x00') || strings.ContainsRune(dest, '\x00') {
+		return "", fmt.Errorf("downloadFile: path must not contain NUL byte")
+	}
+	if strings.HasSuffix(gcsPath, "/") {
+		return "", fmt.Errorf("downloadFile: object %q ends with path separator", gcsPath)
+	}
+	for _, seg := range strings.Split(gcsPath, "/") {
+		if seg == "." || seg == ".." {
+			return "", fmt.Errorf("downloadFile: object %q contains path traversal segment", gcsPath)
+		}
+	}
+	relPath, err := filepath.Rel(baseDir, gcsPath)
+	if err != nil {
+		return "", fmt.Errorf("failed to parse relPath for gcsPath %s", gcsPath)
+	}
+	if relPath == ".." || strings.HasPrefix(relPath, ".."+string(os.PathSeparator)) || filepath.IsAbs(relPath) {
+		return "", fmt.Errorf("downloadFile: object %q resolves outside destination %q", gcsPath, dest)
+	}
+	// Only permit resolving directly to dest (relPath == ".") for exact single-file downloads.
+	if relPath == "." && gcsPath != baseDir {
+		return "", fmt.Errorf("downloadFile: object %q does not resolve under %q", gcsPath, dest)
+	}
+	cleanDest := filepath.Clean(dest)
+	f := filepath.Join(cleanDest, relPath)
+	checkRel, err := filepath.Rel(cleanDest, f)
+	if err != nil || checkRel == ".." || strings.HasPrefix(checkRel, ".."+string(os.PathSeparator)) || filepath.IsAbs(checkRel) || (checkRel == "." && gcsPath != baseDir) {
+		return "", fmt.Errorf("downloadFile: object %q resolves outside destination %q", gcsPath, dest)
+	}
+	return f, nil
+}
+
 func (s *Server) downloadFile(ctx context.Context, c *storage.Client, bucket, gcsPath, baseDir, dest string) error {
+	f, err := resolveDownloadPath(baseDir, gcsPath, dest)
+	if err != nil {
+		return err
+	}
 	reader, err := c.Bucket(bucket).Object(gcsPath).NewReader(ctx)
 	if err != nil {
 		return fmt.Errorf("failed to read URL %s: %v", gcsPath, err)
 	}
 	defer reader.Close()
 
-	relPath, err := filepath.Rel(baseDir, gcsPath)
-	if err != nil {
-		return fmt.Errorf("failed to parse relPath for gcsPath %s", gcsPath)
-	}
-
-	f := filepath.Join(dest, relPath)
 	start := time.Now()
 	if err := s.osUtil.createFile(f, reader); err != nil {
 		return fmt.Errorf("failed to createFile for file %s, err %s", f, err)

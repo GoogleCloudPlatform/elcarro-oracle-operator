@@ -16,15 +16,19 @@ package dbdaemon
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"io/ioutil"
 	"net"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"reflect"
 	"strings"
+	"sync/atomic"
 	"syscall"
 	"testing"
 
@@ -588,5 +592,94 @@ func TestDataPumpExportRejectsParfileInjection(t *testing.T) {
 	_, err = s.dataPumpExport(ctx, &dbdpb.DataPumpExportRequest{PdbName: "PDB1", ObjectType: "Schemas", Objects: "SCOTT,HR"})
 	if err == nil || !strings.Contains(err.Error(), "failed to alter user") || !dbOpened {
 		t.Fatalf("dataPumpExport(valid) err = %v, dbOpened = %v, want DB setup sentinel", err, dbOpened)
+	}
+}
+
+func TestResolveDownloadPath(t *testing.T) {
+	tests := []struct {
+		name, baseDir, gcsPath, dest, want string
+		wantErr                            bool
+	}{
+		{"nested object", "backups/mydb", "backups/mydb/sub/p1.bkp", "/u03/rman", "/u03/rman/sub/p1.bkp", false},
+		{"exact single file", "secrets/orapwDB", "secrets/orapwDB", "/u02/orapwDB", "/u02/orapwDB", false},
+		{"parent traversal", "backups/mydb", "backups/mydb/../../home/oracle/.bash_profile", "/u03/rman", "", true},
+		{"sibling prefix escape", "backups/mydb", "backups/mydb_evil/pwn", "/u03/rman", "", true},
+		{"dot segment clobbers dest", "backups/mydb", "backups/mydb/.", "/u03/rman", "", true},
+		{"trailing slash", "backups/mydb", "backups/mydb/", "/u03/rman", "", true},
+		{"nul byte", "backups/mydb", "backups/mydb/a\x00b", "/u03/rman", "", true},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := resolveDownloadPath(tc.baseDir, tc.gcsPath, tc.dest)
+			if (err != nil) != tc.wantErr {
+				t.Fatalf("resolveDownloadPath() err = %v, wantErr = %v", err, tc.wantErr)
+			}
+			if !tc.wantErr && got != tc.want {
+				t.Errorf("resolveDownloadPath() = %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestDownloadDirectoryFromGCSContainment(t *testing.T) {
+	const bucket = "test-bucket"
+	startFakeGCS := func(t *testing.T, objects map[string]string) (*httptest.Server, *int64) {
+		t.Helper()
+		var reads int64
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Path == "/storage/v1/b/"+bucket+"/o" {
+				prefix := r.URL.Query().Get("prefix")
+				var items []map[string]string
+				for name := range objects {
+					if strings.HasPrefix(name, prefix) {
+						items = append(items, map[string]string{"name": name})
+					}
+				}
+				w.Header().Set("Content-Type", "application/json")
+				_ = json.NewEncoder(w).Encode(map[string]interface{}{"items": items})
+				return
+			}
+			if strings.HasPrefix(r.URL.Path, "/"+bucket+"/") {
+				atomic.AddInt64(&reads, 1)
+				if data, ok := objects[strings.TrimPrefix(r.URL.Path, "/"+bucket+"/")]; ok {
+					_, _ = io.WriteString(w, data)
+					return
+				}
+			}
+			http.NotFound(w, r)
+		}))
+		t.Cleanup(srv.Close)
+		return srv, &reads
+	}
+
+	s := &Server{osUtil: &osUtilImpl{}, gcsUtil: &util.GCSUtilImpl{}}
+
+	// Legitimate directory download succeeds.
+	srv, reads := startFakeGCS(t, map[string]string{"backups/mydb/sub/p1.bkp": "ok"})
+	t.Setenv("STORAGE_EMULATOR_HOST", srv.Listener.Addr().String())
+	dest := filepath.Join(t.TempDir(), "rman")
+	if _, err := s.DownloadDirectoryFromGCS(context.Background(), &dbdpb.DownloadDirectoryFromGCSRequest{
+		GcsPath: "gs://" + bucket + "/backups/mydb", LocalPath: dest,
+	}); err != nil {
+		t.Fatalf("DownloadDirectoryFromGCS(valid) unexpected error: %v", err)
+	}
+	if got, err := os.ReadFile(filepath.Join(dest, "sub/p1.bkp")); err != nil || string(got) != "ok" {
+		t.Fatalf("downloaded file = %q, err = %v, want %q", string(got), err, "ok")
+	}
+
+	// Traversal object fails before opening GCS object reader or writing outside dest.
+	srvBad, badReads := startFakeGCS(t, map[string]string{"backups/mydb/../outside": "pwn"})
+	t.Setenv("STORAGE_EMULATOR_HOST", srvBad.Listener.Addr().String())
+	base := t.TempDir()
+	if _, err := s.DownloadDirectoryFromGCS(context.Background(), &dbdpb.DownloadDirectoryFromGCSRequest{
+		GcsPath: "gs://" + bucket + "/backups/mydb", LocalPath: filepath.Join(base, "rman"),
+	}); err == nil {
+		t.Fatal("DownloadDirectoryFromGCS(traversal) succeeded, want error")
+	}
+	if atomic.LoadInt64(badReads) != 0 || atomic.LoadInt64(reads) != 1 {
+		t.Errorf("unexpected GCS read counts: bad=%d valid=%d", atomic.LoadInt64(badReads), atomic.LoadInt64(reads))
+	}
+	if _, err := os.Stat(filepath.Join(base, "outside")); !os.IsNotExist(err) {
+		t.Fatal("traversal object wrote file outside destination")
 	}
 }
