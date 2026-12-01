@@ -296,6 +296,45 @@ var _ = Describe("Instance CRD Validation rules", func() {
 	})
 })
 
+var _ = Describe("Backup CRD Validation rules", func() {
+	backupMeta := metav1.ObjectMeta{Name: "test-backup-validation", Namespace: "default"}
+	ctx := context.Background()
+
+	Context("Status.BackupTime attribute", func() {
+		It("Is validated", func() {
+			backup := &v1alpha1.Backup{
+				ObjectMeta: backupMeta,
+				Spec: v1alpha1.BackupSpec{
+					BackupSpec: commonv1alpha1.BackupSpec{Instance: "mydb", Type: commonv1alpha1.BackupTypePhysical},
+				},
+			}
+			Expect(k8sClient.Create(ctx, backup)).To(Succeed())
+			defer func() { _ = k8sClient.Delete(ctx, backup) }()
+
+			tests := []struct {
+				backupTime string
+				valid      bool
+			}{
+				{"", true},
+				{"20260703120000", true},
+				{"2026070312000", false},
+				{"x'; host 'id'; delete noprompt backup tag='x", false},
+			}
+			objKey := client.ObjectKey{Namespace: backupMeta.Namespace, Name: backupMeta.Name}
+			for _, tc := range tests {
+				var current v1alpha1.Backup
+				Expect(k8sManager.GetAPIReader().Get(ctx, objKey, &current)).To(Succeed())
+				current.Status.BackupTime = tc.backupTime
+				haveExpectedOutcome := Succeed()
+				if !tc.valid {
+					haveExpectedOutcome = validationErrorOccurred()
+				}
+				Expect(k8sClient.Status().Update(ctx, &current)).To(haveExpectedOutcome)
+			}
+		})
+	})
+})
+
 var _ = Describe("Database CRD Validation rules", func() {
 	instanceMeta := metav1.ObjectMeta{
 		Name:      "test-database",
