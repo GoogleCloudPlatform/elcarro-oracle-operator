@@ -235,3 +235,71 @@ func TestDgConfigConnectIdentifier(t *testing.T) {
 		})
 	}
 }
+
+func TestStandbyValidationRejectsInjection(t *testing.T) {
+	const badName = "X';\nhost id;\nedit database 'X"
+	const badConn = "10.0.0.1:6021/ORCL';\nhost id"
+
+	var rpcCalled bool
+	dbdServer := &fakeServer{
+		fakeRunDataGuard: func(context.Context, *dbdpb.RunDataGuardRequest) (*dbdpb.RunDataGuardResponse, error) {
+			rpcCalled = true
+			return &dbdpb.RunDataGuardResponse{Output: []string{"ok"}}, nil
+		},
+	}
+	client, cleanup := newFakeDatabaseDaemonClient(t, dbdServer)
+	defer cleanup()
+
+	ctx := context.Background()
+	goodPrimary := &Primary{Host: "10.0.0.1", Port: 6021, Service: "GCLOUD.gke", User: "sys"}
+	goodStandby := &Standby{DBUniqueName: "GCLOUD_STBY", Host: "10.0.0.2", Port: 6021}
+	badPrimary := &Primary{Host: "10.0.0.1'; host id", Port: 6021, Service: "GCLOUD.gke", User: "sys"}
+	badStandby := &Standby{DBUniqueName: badName, Host: "10.0.0.2", Port: 6021}
+
+	if _, err := CreateStandby(ctx, goodPrimary, badStandby, "gs://b/p", "op", client); err == nil {
+		t.Error("CreateStandby accepted malicious DBUniqueName")
+	}
+	if err := SetUpDataGuard(ctx, goodPrimary, badStandby, "gs://b/pw", client); err == nil {
+		t.Error("SetUpDataGuard accepted malicious DBUniqueName")
+	}
+	if err := SetUpDataGuard(ctx, badPrimary, goodStandby, "gs://b/pw", client); err == nil {
+		t.Error("SetUpDataGuard accepted malicious PrimaryHost")
+	}
+	if err := PromoteStandby(ctx, badPrimary, goodStandby, client); err == nil {
+		t.Error("PromoteStandby accepted malicious PrimaryHost")
+	}
+	if errs := VerifyStandbySettings(ctx, badPrimary, goodStandby, "gs://b/pw", "", client); len(errs) == 0 {
+		t.Error("VerifyStandbySettings accepted malicious PrimaryHost")
+	}
+	if _, err := DataGuardStatus(ctx, badName, client); err == nil {
+		t.Error("DataGuardStatus accepted malicious DBUniqueName")
+	}
+
+	dg := newDgConfig(client, func(context.Context) (string, error) { return "/", nil })
+	if err := dg.removeStandbyDB(ctx, badName); err == nil {
+		t.Error("removeStandbyDB accepted malicious DBUniqueName")
+	}
+	if _, err := dg.connectIdentifier(ctx, badName); err == nil {
+		t.Error("connectIdentifier accepted malicious DBUniqueName")
+	}
+	if err := dg.setConnectIdentifier(ctx, badName, "10.0.0.1:6021/GCLOUD"); err == nil {
+		t.Error("setConnectIdentifier accepted malicious uniqueName")
+	}
+	if err := dg.setConnectIdentifier(ctx, "GCLOUD_1", badConn); err == nil {
+		t.Error("setConnectIdentifier accepted malicious newIdentifier")
+	}
+	if err := dg.setConnectIdentifier(ctx, "GCLOUD_1", "-silent"); err == nil {
+		t.Error("setConnectIdentifier accepted leading-dash identifier")
+	}
+	if rpcCalled {
+		t.Fatal("RunDataGuard invoked for invalid input")
+	}
+
+	// Valid inputs must pass through to RunDataGuard.
+	if err := dg.setConnectIdentifier(ctx, "GCLOUD_1", "10.0.0.1:6021/GCLOUD.gke"); err != nil {
+		t.Fatalf("setConnectIdentifier(valid) unexpected error: %v", err)
+	}
+	if !rpcCalled {
+		t.Fatal("RunDataGuard not invoked for valid input")
+	}
+}

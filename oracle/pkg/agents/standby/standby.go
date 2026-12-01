@@ -33,8 +33,60 @@ import (
 )
 
 var (
-	configBaseDir = fmt.Sprintf(consts.ConfigBaseDir, consts.DataMount)
+	configBaseDir          = fmt.Sprintf(consts.ConfigBaseDir, consts.DataMount)
+	validDBUniqueName      = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9_$#]{0,29}$`)
+	validConnectIdentifier = regexp.MustCompile(`^[A-Za-z0-9\[][A-Za-z0-9._:/\[\]$#-]*$`)
+	validHost              = regexp.MustCompile(`^[A-Za-z0-9:][A-Za-z0-9._:-]*$`)
+	validServiceName       = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._$#-]*$`)
 )
+
+func validateDBUniqueName(name string) error {
+	if !validDBUniqueName.MatchString(name) {
+		return fmt.Errorf("invalid db_unique_name %q", name)
+	}
+	return nil
+}
+
+func validateConnectIdentifier(identifier string) error {
+	if !validConnectIdentifier.MatchString(identifier) {
+		return fmt.Errorf("invalid connect identifier %q", identifier)
+	}
+	return nil
+}
+
+func validatePrimary(primary *Primary) error {
+	if primary == nil {
+		return fmt.Errorf("primary must not be nil")
+	}
+	if !validHost.MatchString(primary.Host) {
+		return fmt.Errorf("invalid primary host %q", primary.Host)
+	}
+	if primary.Port < 1 || primary.Port > 65535 {
+		return fmt.Errorf("invalid primary port %d", primary.Port)
+	}
+	if !validServiceName.MatchString(primary.Service) {
+		return fmt.Errorf("invalid primary service %q", primary.Service)
+	}
+	return validateConnectIdentifier(connect.EZ("", "", primary.Host, strconv.Itoa(primary.Port), primary.Service, false))
+}
+
+func validateStandby(standby *Standby, requireEndpoint bool) error {
+	if standby == nil {
+		return fmt.Errorf("standby must not be nil")
+	}
+	if err := validateDBUniqueName(standby.DBUniqueName); err != nil {
+		return err
+	}
+	if requireEndpoint {
+		if !validHost.MatchString(standby.Host) {
+			return fmt.Errorf("invalid standby host %q", standby.Host)
+		}
+		if standby.Port < 1 || standby.Port > 65535 {
+			return fmt.Errorf("invalid standby port %d", standby.Port)
+		}
+	}
+	return nil
+}
 
 // SecretAccessor defines the methods we use from the secret accessor.
 type SecretAccessor interface {
@@ -94,6 +146,12 @@ func (m *dgMembers) size() int {
 
 // CreateStandby creates a standby database by cloning a external database.
 func CreateStandby(ctx context.Context, primary *Primary, standby *Standby, backupGcsPath, operationId string, dbdClient dbdpb.DatabaseDaemonClient) (*lropb.Operation, error) {
+	if err := validatePrimary(primary); err != nil {
+		return nil, fmt.Errorf("CreateStandby: %w", err)
+	}
+	if err := validateStandby(standby, false); err != nil {
+		return nil, fmt.Errorf("CreateStandby: %w", err)
+	}
 	operation, err := dbdClient.GetOperation(ctx, &lropb.GetOperationRequest{Name: operationId})
 	if s, ok := status.FromError(err); ok && s.Code() == codes.NotFound {
 		t := newCreateStandbyTask(ctx, primary, standby, backupGcsPath, operationId, dbdClient)
@@ -110,12 +168,21 @@ func CreateStandby(ctx context.Context, primary *Primary, standby *Standby, back
 
 // SetUpDataGuard sets up Data Guard between primary and standby.
 func SetUpDataGuard(ctx context.Context, primary *Primary, standby *Standby, passwordFileGcsPath string, dbdClient dbdpb.DatabaseDaemonClient) error {
+	if err := validatePrimary(primary); err != nil {
+		return fmt.Errorf("SetUpDataGuard: %w", err)
+	}
+	if err := validateStandby(standby, true); err != nil {
+		return fmt.Errorf("SetUpDataGuard: %w", err)
+	}
 	t := newSetUpStandbyTask(ctx, primary, standby, passwordFileGcsPath, dbdClient)
 	return task.Do(ctx, t.tasks)
 }
 
 // DataGuardStatus get configuration and this standby database status.
 func DataGuardStatus(ctx context.Context, StandbyUniqueName string, dbdClient dbdpb.DatabaseDaemonClient) ([]string, error) {
+	if err := validateDBUniqueName(StandbyUniqueName); err != nil {
+		return nil, fmt.Errorf("DataGuardStatus: %w", err)
+	}
 	resp, err := dbdClient.RunDataGuard(ctx, &dbdpb.RunDataGuardRequest{
 		Target: "/",
 		Scripts: []string{
@@ -131,6 +198,12 @@ func DataGuardStatus(ctx context.Context, StandbyUniqueName string, dbdClient db
 
 // PromoteStandby promotes standby database to primary.
 func PromoteStandby(ctx context.Context, primary *Primary, standby *Standby, dbdClient dbdpb.DatabaseDaemonClient) error {
+	if err := validatePrimary(primary); err != nil {
+		return fmt.Errorf("PromoteStandby: %w", err)
+	}
+	if err := validateStandby(standby, false); err != nil {
+		return fmt.Errorf("PromoteStandby: %w", err)
+	}
 	t := newPromoteStandbyTask(ctx, primary, standby, dbdClient)
 	return task.Do(ctx, t.tasks)
 }
@@ -143,6 +216,12 @@ func BootstrapStandby(ctx context.Context, dbdClient dbdpb.DatabaseDaemonClient)
 
 // VerifyStandbySettings does preflight checks on standby settings.
 func VerifyStandbySettings(ctx context.Context, primary *Primary, standby *Standby, passwordGcsPath, backupGcsPath string, dbdClient dbdpb.DatabaseDaemonClient) (settingErrs []*standbyhelpers.StandbySettingErr) {
+	if err := validatePrimary(primary); err != nil {
+		return []*standbyhelpers.StandbySettingErr{{Type: standbyhelpers.StandbySettingErr_INTERNAL_ERROR, Detail: err.Error()}}
+	}
+	if err := validateStandby(standby, false); err != nil {
+		return []*standbyhelpers.StandbySettingErr{{Type: standbyhelpers.StandbySettingErr_INTERNAL_ERROR, Detail: err.Error()}}
+	}
 	t := newVerifyStandbySettingsTask(ctx, primary, standby, passwordGcsPath, backupGcsPath, dbdClient)
 	task.Do(ctx, t.tasks)
 	return t.settingErrs
@@ -185,6 +264,9 @@ func (d *dgConfig) remove(ctx context.Context) error {
 }
 
 func (d *dgConfig) removeStandbyDB(ctx context.Context, dbUniqueName string) error {
+	if err := validateDBUniqueName(dbUniqueName); err != nil {
+		return fmt.Errorf("removeStandbyDB: %w", err)
+	}
 	target, err := d.buildTarget(ctx)
 	if err != nil {
 		return fmt.Errorf("failed to build target: %v", err)
@@ -247,6 +329,9 @@ func (d *dgConfig) members(ctx context.Context) (*dgMembers, error) {
 }
 
 func (d *dgConfig) connectIdentifier(ctx context.Context, uniqueName string) (string, error) {
+	if err := validateDBUniqueName(uniqueName); err != nil {
+		return "", fmt.Errorf("connectIdentifier: %w", err)
+	}
 	target, err := d.buildTarget(ctx)
 	if err != nil {
 		return "", fmt.Errorf("failed to build target: %v", err)
@@ -269,6 +354,12 @@ func (d *dgConfig) connectIdentifier(ctx context.Context, uniqueName string) (st
 }
 
 func (d *dgConfig) setConnectIdentifier(ctx context.Context, uniqueName, newIdentifier string) error {
+	if err := validateDBUniqueName(uniqueName); err != nil {
+		return fmt.Errorf("setConnectIdentifier: %w", err)
+	}
+	if err := validateConnectIdentifier(newIdentifier); err != nil {
+		return fmt.Errorf("setConnectIdentifier: %w", err)
+	}
 	target, err := d.buildTarget(ctx)
 	if err != nil {
 		return fmt.Errorf("failed to build target: %v", err)

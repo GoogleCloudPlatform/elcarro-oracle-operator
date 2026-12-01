@@ -264,6 +264,36 @@ var _ = Describe("Instance CRD Validation rules", func() {
 			}
 		})
 	})
+
+	Context("DBUniqueName and ReplicationSettings attributes", func() {
+		It("Validates identifiers and replication endpoints", func() {
+			validUser := commonv1alpha1.UserSpec{Name: "sys", CredentialSpec: commonv1alpha1.CredentialSpec{Password: "pw"}}
+			tests := []struct {
+				name  string
+				spec  v1alpha1.InstanceSpec
+				valid bool
+			}{
+				{name: "valid standby settings", spec: v1alpha1.InstanceSpec{DBUniqueName: "LABDB_1$#", ReplicationSettings: &v1alpha1.ReplicationSettings{PrimaryHost: "10.0.0.5", PrimaryPort: 1521, PrimaryServiceName: "GCLOUD.gke", PrimaryUser: validUser, PasswordFileURI: "gs://b/orapw"}}, valid: true},
+				{name: "valid IPv6 primaryHost", spec: v1alpha1.InstanceSpec{DBUniqueName: "LABDB_1", ReplicationSettings: &v1alpha1.ReplicationSettings{PrimaryHost: "::1", PrimaryPort: 1521, PrimaryServiceName: "ORCL", PrimaryUser: validUser, PasswordFileURI: "gs://b/orapw"}}, valid: true},
+				{name: "dgmgrl injection in dbUniqueName", spec: v1alpha1.InstanceSpec{DBUniqueName: "X';\nhost id;\nedit database 'X"}, valid: false},
+				{name: "dbUniqueName too long", spec: v1alpha1.InstanceSpec{DBUniqueName: "A123456789012345678901234567890"}, valid: false},
+				{name: "injection in primaryHost", spec: v1alpha1.InstanceSpec{DBUniqueName: "LABDB_1", ReplicationSettings: &v1alpha1.ReplicationSettings{PrimaryHost: "10.0.0.5'; host id", PrimaryPort: 1521, PrimaryServiceName: "ORCL", PrimaryUser: validUser, PasswordFileURI: "gs://b/orapw"}}, valid: false},
+				{name: "injection in primaryServiceName", spec: v1alpha1.InstanceSpec{DBUniqueName: "LABDB_1", ReplicationSettings: &v1alpha1.ReplicationSettings{PrimaryHost: "10.0.0.5", PrimaryPort: 1521, PrimaryServiceName: "ORCL'\nhost id", PrimaryUser: validUser, PasswordFileURI: "gs://b/orapw"}}, valid: false},
+				{name: "invalid primaryPort", spec: v1alpha1.InstanceSpec{DBUniqueName: "LABDB_1", ReplicationSettings: &v1alpha1.ReplicationSettings{PrimaryHost: "10.0.0.5", PrimaryPort: 70000, PrimaryServiceName: "ORCL", PrimaryUser: validUser, PasswordFileURI: "gs://b/orapw"}}, valid: false},
+			}
+			for _, tc := range tests {
+				By(tc.name)
+				instance := &v1alpha1.Instance{ObjectMeta: instanceMeta, Spec: tc.spec}
+				haveExpectedOutcome := Succeed()
+				if !tc.valid {
+					haveExpectedOutcome = validationErrorOccurred()
+				}
+				err := k8sClient.Create(ctx, instance)
+				_ = k8sClient.Delete(ctx, instance)
+				Expect(err).To(haveExpectedOutcome)
+			}
+		})
+	})
 })
 
 var _ = Describe("Database CRD Validation rules", func() {

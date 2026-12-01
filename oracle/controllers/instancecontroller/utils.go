@@ -20,6 +20,7 @@ import (
 	"errors"
 	"fmt"
 	"reflect"
+	"regexp"
 	"strings"
 	"time"
 
@@ -480,7 +481,13 @@ func (r *InstanceReconciler) overrideDefaultImages(config *v1alpha1.Config, imag
 	return nil
 }
 
-// validateSpec sanity checks a DB Domain input for conflicts.
+var (
+	validDBUniqueName       = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9_$#]{0,29}$`)
+	validPrimaryHost        = regexp.MustCompile(`^[A-Za-z0-9:][A-Za-z0-9._:-]*$`)
+	validPrimaryServiceName = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._$#-]*$`)
+)
+
+// validateSpec sanity checks DB Domain conflicts and validates DB/replication identifiers.
 func validateSpec(inst *v1alpha1.Instance) error {
 	// Does DBUniqueName contain DB Domain as a suffix?
 	if strings.Contains(inst.Spec.DBUniqueName, ".") {
@@ -491,9 +498,25 @@ func validateSpec(inst *v1alpha1.Instance) error {
 		}
 	}
 
+	if inst.Spec.DBUniqueName != "" && !validDBUniqueName.MatchString(inst.Spec.DBUniqueName) {
+		return fmt.Errorf("validateSpec: dbUniqueName %q is not valid", inst.Spec.DBUniqueName)
+	}
+
 	if inst.Spec.CDBName != "" {
 		if _, err := sql.Identifier(inst.Spec.CDBName); err != nil {
 			return fmt.Errorf("validateSpec: cdbName is not valid: %w", err)
+		}
+	}
+
+	if rs := inst.Spec.ReplicationSettings; rs != nil {
+		if !validPrimaryHost.MatchString(rs.PrimaryHost) {
+			return fmt.Errorf("validateSpec: replicationSettings.primaryHost %q is not valid", rs.PrimaryHost)
+		}
+		if rs.PrimaryPort < 1 || rs.PrimaryPort > 65535 {
+			return fmt.Errorf("validateSpec: replicationSettings.primaryPort %d is not valid", rs.PrimaryPort)
+		}
+		if !validPrimaryServiceName.MatchString(rs.PrimaryServiceName) {
+			return fmt.Errorf("validateSpec: replicationSettings.primaryServiceName %q is not valid", rs.PrimaryServiceName)
 		}
 	}
 
