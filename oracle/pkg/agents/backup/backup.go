@@ -19,6 +19,7 @@ package backup
 import (
 	"context"
 	"fmt"
+	"regexp"
 
 	"github.com/GoogleCloudPlatform/elcarro-oracle-operator/oracle/pkg/util"
 	lropb "google.golang.org/genproto/googleapis/longrunning"
@@ -29,6 +30,17 @@ import (
 	"github.com/GoogleCloudPlatform/elcarro-oracle-operator/oracle/pkg/agents/consts"
 	dbdpb "github.com/GoogleCloudPlatform/elcarro-oracle-operator/oracle/pkg/agents/oracle"
 )
+
+var validBackupTag = regexp.MustCompile(`^[A-Za-z0-9_]{1,30}$`)
+
+// ValidateBackupTag checks that tag is safe to interpolate into an RMAN
+// single-quoted tag literal.
+func ValidateBackupTag(tag string) error {
+	if !validBackupTag.MatchString(tag) {
+		return fmt.Errorf("invalid backup tag %q", tag)
+	}
+	return nil
+}
 
 const (
 	allocateChannel = "allocate channel disk%d device type disk;\n"
@@ -98,6 +110,14 @@ type Params struct {
 // PhysicalBackup takes a physical backup of the oracle database.
 func PhysicalBackup(ctx context.Context, params *Params) (*lropb.Operation, error) {
 	klog.InfoS("oracle/PhysicalBackup", "params", params)
+	if params == nil {
+		return nil, fmt.Errorf("oracle/PhysicalBackup: params must not be nil")
+	}
+	if params.BackupTag != "" {
+		if err := ValidateBackupTag(params.BackupTag); err != nil {
+			return nil, fmt.Errorf("oracle/PhysicalBackup: %w", err)
+		}
+	}
 
 	var channels string
 	for i := 1; i <= int(params.DOP); i++ {
@@ -211,12 +231,23 @@ func sectionSize(sectionSize resource.Quantity) string {
 
 // PhysicalBackupDelete deletes a physical backup of the oracle database.
 func PhysicalBackupDelete(ctx context.Context, params *Params) error {
+	if params == nil {
+		return fmt.Errorf("oracle/PhysicalBackupDelete: params must not be nil")
+	}
+	if params.BackupTag != "" {
+		if err := ValidateBackupTag(params.BackupTag); err != nil {
+			return fmt.Errorf("oracle/PhysicalBackupDelete: %w", err)
+		}
+	}
 	if params.GCSPath != "" {
 		gcsutil := util.GCSUtilImpl{}
 		if err := gcsutil.Delete(ctx, params.GCSPath); err != nil {
 			return fmt.Errorf("oracle/PhysicalBackupDelete: failed to delete backup from GCS: %v", err)
 		}
 		return nil
+	}
+	if err := ValidateBackupTag(params.BackupTag); err != nil {
+		return fmt.Errorf("oracle/PhysicalBackupDelete: %w", err)
 	}
 
 	resp, err := params.Client.RunRMAN(ctx, &dbdpb.RunRMANRequest{Scripts: []string{fmt.Sprintf(backupDeletionStmt, params.BackupTag)}, GcsPath: params.GCSPath})

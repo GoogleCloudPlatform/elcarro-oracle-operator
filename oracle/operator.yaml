@@ -212,6 +212,8 @@ spec:
               backupid:
                 type: string
               backuptime:
+                description: BackupTime is used as an RMAN backup tag (YYYYMMDDHHMMSS).
+                pattern: ^[0-9]{14}$
                 type: string
               conditions:
                 description: Conditions represents the latest available observations

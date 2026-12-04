@@ -992,6 +992,11 @@ const (
 // PhysicalBackup starts an RMAN backup and stores it in the GCS bucket provided.
 func PhysicalBackup(ctx context.Context, r client.Reader, dbClientFactory DatabaseClientFactory, namespace, instName string, req PhysicalBackupRequest) (*lropb.Operation, error) {
 	klog.InfoS("config_agent_helpers/PhysicalBackup", "namespace", namespace, "instName", instName, "gcsPath", req.GcsPath, "localPath", req.LocalPath)
+	if req.BackupTag != "" {
+		if err := backup.ValidateBackupTag(req.BackupTag); err != nil {
+			return nil, fmt.Errorf("config_agent_helpers/PhysicalBackup: %w", err)
+		}
+	}
 	var granularity string
 	switch req.BackupSubType {
 	case PhysicalBackupRequest_INSTANCE:
@@ -1302,6 +1307,11 @@ type PhysicalBackupDeleteRequest struct {
 // PhysicalBackupDelete deletes backup data on local or GCS.
 func PhysicalBackupDelete(ctx context.Context, r client.Reader, dbClientFactory DatabaseClientFactory, namespace, instName string, req PhysicalBackupDeleteRequest) error {
 	klog.InfoS("config_agent_helpers/PhysicalBackupDelete", "namespace", namespace, "instName", instName, "backupTag", req.BackupTag, "localPath", req.LocalPath, "gcsPath", req.GcsPath)
+	if req.BackupTag != "" || req.GcsPath == "" {
+		if err := backup.ValidateBackupTag(req.BackupTag); err != nil {
+			return fmt.Errorf("config_agent_helpers/PhysicalBackupDelete: %w", err)
+		}
+	}
 
 	dbClient, closeConn, err := dbClientFactory.New(ctx, r, namespace, instName)
 	if err != nil {
@@ -1334,6 +1344,9 @@ type PhysicalBackupMetadataResponse struct {
 // PhysicalBackupMetadata fetches backup scn/timestamp/incarnation with provided backup tag.
 func PhysicalBackupMetadata(ctx context.Context, r client.Reader, dbClientFactory DatabaseClientFactory, namespace, instName string, req PhysicalBackupMetadataRequest) (*PhysicalBackupMetadataResponse, error) {
 	klog.InfoS("config_agent_helpers/PhysicalBackupMetadata", "namespace", namespace, "instName", instName, "backupTag", req.BackupTag)
+	if err := backup.ValidateBackupTag(req.BackupTag); err != nil {
+		return nil, fmt.Errorf("config_agent_helpers/PhysicalBackupMetadata: %w", err)
+	}
 
 	dbClient, closeConn, err := dbClientFactory.New(ctx, r, namespace, instName)
 	if err != nil {

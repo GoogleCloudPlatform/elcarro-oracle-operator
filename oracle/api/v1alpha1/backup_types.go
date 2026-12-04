@@ -146,7 +146,9 @@ type BackupStatus struct {
 	commonv1alpha1.BackupStatus `json:",inline"`
 	GcsPath                     string `json:"gcsPath,omitempty"`
 	BackupID                    string `json:"backupid,omitempty"`
-	BackupTime                  string `json:"backuptime,omitempty"`
+	// BackupTime is used as an RMAN backup tag (YYYYMMDDHHMMSS).
+	// +kubebuilder:validation:Pattern="^[0-9]{14}$"
+	BackupTime string `json:"backuptime,omitempty"`
 	// +optional
 	StartTime *metav1.Time `json:"startTime,omitempty"`
 	// +optional
