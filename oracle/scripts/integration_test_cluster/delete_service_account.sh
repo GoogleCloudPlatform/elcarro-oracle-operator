@@ -28,7 +28,9 @@ set -x #echo on
 export SA="${PROW_INT_TEST_SA}@${PROW_PROJECT}.iam.gserviceaccount.com"
 
 # Delete GCS bucket permissions for integration tests
-gcloud storage buckets remove-iam-policy-binding gs://"${PROW_PROJECT}" --member=serviceAccount:"${SA}"
+for role in roles/storage.objectCreator roles/storage.objectViewer roles/storage.legacyBucketOwner; do
+  gcloud storage buckets remove-iam-policy-binding gs://"${PROW_PROJECT}" --member="serviceAccount:${SA}" --role="${role}" || true
+done
 
 # Delete service account for integration tests
 gcloud iam service-accounts delete "${SA}" -q
