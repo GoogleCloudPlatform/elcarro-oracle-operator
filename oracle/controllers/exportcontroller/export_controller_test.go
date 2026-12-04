@@ -216,6 +216,27 @@ var _ = Describe("Export controller", func() {
 			Expect(fakeDatabaseClient.DataPumpExportAsyncCalledCnt()).Should(Equal(1))
 			Expect(fakeDatabaseClient.DeleteOperationCalledCnt()).Should(Equal(1))
 		})
+
+		It("should reject exportObjects containing newlines", func() {
+			SetDatabaseReadyStatus(metav1.ConditionTrue)
+			export = &v1alpha1.Export{
+				ObjectMeta: metav1.ObjectMeta{Name: exportName, Namespace: namespace},
+				Spec: v1alpha1.ExportSpec{
+					Instance:         instance.Name,
+					DatabaseName:     databaseName,
+					Type:             "DataPump",
+					ExportObjectType: "Schemas",
+					ExportObjects:    []string{"SCOTT\nFULL=Y"},
+					GcsPath:          "gs://test-bucket/out.dmp",
+				},
+			}
+			objKey = client.ObjectKey{Namespace: namespace, Name: exportName}
+			Expect(k8sClient.Create(ctx, export)).Should(Succeed())
+			Eventually(func() (string, error) {
+				return getConditionReason(ctx, objKey, k8s.Ready)
+			}, timeout, interval).Should(Equal(k8s.ExportFailed))
+			Expect(fakeDatabaseClient.DataPumpExportAsyncCalledCnt()).Should(Equal(0))
+		})
 	})
 })
 
