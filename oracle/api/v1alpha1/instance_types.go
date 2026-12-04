@@ -77,6 +77,8 @@ type InstanceSpec struct {
 	// set for a database (if not provided, as a default,
 	// the [_generic|_<zone name>] will be appended to a DatabaseName).
 	// +optional
+	// +kubebuilder:validation:MaxLength=30
+	// +kubebuilder:validation:Pattern=`^[A-Za-z][A-Za-z0-9_$#]*$`
 	DBUniqueName string `json:"dbUniqueName,omitempty"`
 
 	// CharacterSet used to create a database (the default is AL32UTF8).
@@ -207,13 +209,17 @@ type PITRReference struct {
 type ReplicationSettings struct {
 	// PrimaryHost is the hostname of the primary's listener.
 	// +required
+	// +kubebuilder:validation:Pattern=`^[A-Za-z0-9:][A-Za-z0-9._:-]*$`
 	PrimaryHost string `json:"primaryHost"`
 	// PrimaryPort is the port of the primary's listener.
 	// +required
+	// +kubebuilder:validation:Minimum=1
+	// +kubebuilder:validation:Maximum=65535
 	PrimaryPort int32 `json:"primaryPort"`
 	// PrimaryServiceName is the service name of the primary
 	// database on the listener at PrimaryHost:PrimaryPort.
 	// +required
+	// +kubebuilder:validation:Pattern=`^[A-Za-z0-9][A-Za-z0-9._$#-]*$`
 	PrimaryServiceName string `json:"primaryServiceName"`
 	// PrimaryUser specifies the user name and credential to authenticate to the primary database as.
 	// +required

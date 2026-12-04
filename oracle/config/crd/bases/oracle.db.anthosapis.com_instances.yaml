@@ -192,6 +192,8 @@ spec:
                 description: DBUniqueName represents a unique database name that would
                   be set for a database (if not provided, as a default, the [_generic|_<zone
                   name>] will be appended to a DatabaseName).
+                maxLength: 30
+                pattern: ^[A-Za-z][A-Za-z0-9_$#]*$
                 type: string
               deploymentType:
                 description: DeploymentType reflects a fully managed (DBaaS) vs. semi-managed
@@ -1293,14 +1295,18 @@ spec:
                     type: string
                   primaryHost:
                     description: PrimaryHost is the hostname of the primary's listener.
+                    pattern: ^[A-Za-z0-9:][A-Za-z0-9._:-]*$
                     type: string
                   primaryPort:
                     description: PrimaryPort is the port of the primary's listener.
                     format: int32
+                    maximum: 65535
+                    minimum: 1
                     type: integer
                   primaryServiceName:
                     description: PrimaryServiceName is the service name of the primary
                       database on the listener at PrimaryHost:PrimaryPort.
+                    pattern: ^[A-Za-z0-9][A-Za-z0-9._$#-]*$
                     type: string
                   primaryUser:
                     description: PrimaryUser specifies the user name and credential
@@ -1617,14 +1623,18 @@ spec:
                     type: string
                   primaryHost:
                     description: PrimaryHost is the hostname of the primary's listener.
+                    pattern: ^[A-Za-z0-9:][A-Za-z0-9._:-]*$
                     type: string
                   primaryPort:
                     description: PrimaryPort is the port of the primary's listener.
                     format: int32
+                    maximum: 65535
+                    minimum: 1
                     type: integer
                   primaryServiceName:
                     description: PrimaryServiceName is the service name of the primary
                       database on the listener at PrimaryHost:PrimaryPort.
+                    pattern: ^[A-Za-z0-9][A-Za-z0-9._$#-]*$
                     type: string
                   primaryUser:
                     description: PrimaryUser specifies the user name and credential
