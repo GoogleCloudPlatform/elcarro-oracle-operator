@@ -28,6 +28,7 @@ import (
 	snapv1 "github.com/kubernetes-csi/external-snapshotter/client/v4/apis/volumesnapshot/v1"
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
+	networkingv1 "k8s.io/api/networking/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
@@ -38,6 +39,7 @@ import (
 	commonv1alpha1 "github.com/GoogleCloudPlatform/elcarro-oracle-operator/common/api/v1alpha1"
 	"github.com/GoogleCloudPlatform/elcarro-oracle-operator/common/pkg/utils"
 	"github.com/GoogleCloudPlatform/elcarro-oracle-operator/oracle/api/v1alpha1"
+	agentcommon "github.com/GoogleCloudPlatform/elcarro-oracle-operator/oracle/pkg/agents/common"
 	"github.com/GoogleCloudPlatform/elcarro-oracle-operator/oracle/pkg/agents/consts"
 )
 
@@ -54,6 +56,9 @@ const (
 	podInfoMemRequestSubPath    = "request_memory"
 	dbContainerName             = "oracledb"
 	podInfoVolume               = "podinfo"
+	dbdaemonServerTLSVolume     = "dbdaemon-server-tls"
+	dbdaemonClientTLSVolume     = "dbdaemon-client-tls"
+	dbdaemonTLSSecretMode       = int32(0440)
 	StoppedReplicaCnt           = 0
 	DefaultReplicaCnt           = 1
 )
@@ -100,6 +105,113 @@ func NewDBDaemonSvc(inst *v1alpha1.Instance, scheme *runtime.Scheme) (*corev1.Se
 	}
 
 	return svc, nil
+}
+
+// NewDBDaemonTLSSecrets generates dedicated per-instance server and client mTLS
+// Secrets for the dbdaemon gRPC endpoint, owned by inst.
+func NewDBDaemonTLSSecrets(inst *v1alpha1.Instance, scheme *runtime.Scheme) (*corev1.Secret, *corev1.Secret, error) {
+	serviceName := fmt.Sprintf(DbdaemonSvcName, inst.Name)
+	bundle, err := agentcommon.GenerateDBDaemonTLSBundle(serviceName, inst.Namespace)
+	if err != nil {
+		return nil, nil, err
+	}
+
+	serverSecret := &corev1.Secret{
+		TypeMeta: metav1.TypeMeta{APIVersion: corev1.SchemeGroupVersion.String(), Kind: "Secret"},
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      fmt.Sprintf(DbdaemonServerTLSSecretName, inst.Name),
+			Namespace: inst.Namespace,
+		},
+		Type: corev1.SecretTypeOpaque,
+		Data: map[string][]byte{
+			consts.DBDaemonCACertKey:     bundle.CACertPEM,
+			consts.DBDaemonServerCertKey: bundle.ServerCertPEM,
+			consts.DBDaemonServerKeyKey:  bundle.ServerKeyPEM,
+		},
+	}
+	if err := ctrl.SetControllerReference(inst, serverSecret, scheme); err != nil {
+		return nil, nil, err
+	}
+
+	clientSecret := &corev1.Secret{
+		TypeMeta: metav1.TypeMeta{APIVersion: corev1.SchemeGroupVersion.String(), Kind: "Secret"},
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      fmt.Sprintf(DbdaemonClientTLSSecretName, inst.Name),
+			Namespace: inst.Namespace,
+		},
+		Type: corev1.SecretTypeOpaque,
+		Data: map[string][]byte{
+			consts.DBDaemonCACertKey:     bundle.CACertPEM,
+			consts.DBDaemonClientCertKey: bundle.ClientCertPEM,
+			consts.DBDaemonClientKeyKey:  bundle.ClientKeyPEM,
+		},
+	}
+	if err := ctrl.SetControllerReference(inst, clientSecret, scheme); err != nil {
+		return nil, nil, err
+	}
+
+	return serverSecret, clientSecret, nil
+}
+
+// NewDBDaemonNetworkPolicy returns a NetworkPolicy that restricts ingress to
+// the dbdaemon gRPC port (3203) to the operator controller-manager and the
+// instance's PITR agent pods, while keeping Oracle listener ports accessible.
+func NewDBDaemonNetworkPolicy(inst *v1alpha1.Instance, scheme *runtime.Scheme) (*networkingv1.NetworkPolicy, error) {
+	tcp := corev1.ProtocolTCP
+	dbdaemonPort := intstr.FromInt(consts.DefaultDBDaemonPort)
+	secureListenerPort := intstr.FromInt(consts.SecureListenerPort)
+	sslListenerPort := intstr.FromInt(consts.SSLListenerPort)
+
+	netPol := &networkingv1.NetworkPolicy{
+		TypeMeta: metav1.TypeMeta{APIVersion: networkingv1.SchemeGroupVersion.String(), Kind: "NetworkPolicy"},
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      fmt.Sprintf(DbdaemonNetworkPolicyName, inst.Name),
+			Namespace: inst.Namespace,
+		},
+		Spec: networkingv1.NetworkPolicySpec{
+			PodSelector: metav1.LabelSelector{
+				MatchLabels: map[string]string{
+					"instance":  inst.Name,
+					"task-type": DatabaseTaskType,
+				},
+			},
+			PolicyTypes: []networkingv1.PolicyType{networkingv1.PolicyTypeIngress},
+			Ingress: []networkingv1.NetworkPolicyIngressRule{
+				{
+					From: []networkingv1.NetworkPolicyPeer{
+						{
+							NamespaceSelector: &metav1.LabelSelector{
+								MatchLabels: map[string]string{"control-plane": "controller-manager"},
+							},
+							PodSelector: &metav1.LabelSelector{
+								MatchLabels: map[string]string{"control-plane": "controller-manager"},
+							},
+						},
+						{
+							PodSelector: &metav1.LabelSelector{
+								MatchLabels: map[string]string{PITRInstanceLabel: inst.Name},
+							},
+						},
+					},
+					Ports: []networkingv1.NetworkPolicyPort{
+						{Protocol: &tcp, Port: &dbdaemonPort},
+					},
+				},
+				{
+					Ports: []networkingv1.NetworkPolicyPort{
+						{Protocol: &tcp, Port: &secureListenerPort},
+						{Protocol: &tcp, Port: &sslListenerPort},
+					},
+				},
+			},
+		},
+	}
+
+	if err := ctrl.SetControllerReference(inst, netPol, scheme); err != nil {
+		return netPol, err
+	}
+
+	return netPol, nil
 }
 
 // NewAgentSvc returns the service for the agent.
@@ -440,6 +552,7 @@ func NewPodTemplate(sp StsParams, inst v1alpha1.Instance) corev1.PodTemplateSpec
 				{Name: "var-tmp", MountPath: "/var/tmp"},
 				{Name: "agent-repo", MountPath: "/agents"},
 				{Name: podInfoVolume, MountPath: podInfoDir, ReadOnly: true},
+				{Name: dbdaemonClientTLSVolume, MountPath: consts.DBDaemonTLSDir, ReadOnly: true},
 			},
 				buildPVCMounts(sp)...),
 			SecurityContext: &corev1.SecurityContext{
@@ -469,6 +582,7 @@ func NewPodTemplate(sp StsParams, inst v1alpha1.Instance) corev1.PodTemplateSpec
 				{Name: "var-tmp", MountPath: "/var/tmp"},
 				{Name: "agent-repo", MountPath: "/agents"},
 				{Name: podInfoVolume, MountPath: podInfoDir},
+				{Name: dbdaemonServerTLSVolume, MountPath: consts.DBDaemonTLSDir, ReadOnly: true},
 			},
 				buildPVCMounts(sp)...),
 			ImagePullPolicy: imagePullPolicy,
@@ -485,6 +599,7 @@ func NewPodTemplate(sp StsParams, inst v1alpha1.Instance) corev1.PodTemplateSpec
 			VolumeMounts: []corev1.VolumeMount{
 				{Name: dataDiskPVC, MountPath: fmt.Sprintf("/%s", dataDiskMountName)},
 				{Name: podInfoVolume, MountPath: podInfoDir, ReadOnly: true},
+				{Name: dbdaemonClientTLSVolume, MountPath: consts.DBDaemonTLSDir, ReadOnly: true},
 			},
 			ImagePullPolicy: imagePullPolicy,
 		},
@@ -500,6 +615,7 @@ func NewPodTemplate(sp StsParams, inst v1alpha1.Instance) corev1.PodTemplateSpec
 			VolumeMounts: []corev1.VolumeMount{
 				{Name: dataDiskPVC, MountPath: fmt.Sprintf("/%s", dataDiskMountName)},
 				{Name: podInfoVolume, MountPath: podInfoDir, ReadOnly: true},
+				{Name: dbdaemonClientTLSVolume, MountPath: consts.DBDaemonTLSDir, ReadOnly: true},
 			},
 			ImagePullPolicy: imagePullPolicy,
 		},
@@ -520,6 +636,7 @@ func NewPodTemplate(sp StsParams, inst v1alpha1.Instance) corev1.PodTemplateSpec
 		},
 	}
 
+	tlsSecretMode := dbdaemonTLSSecretMode
 	volumes := []corev1.Volume{
 		{
 			Name:         "var-tmp",
@@ -542,6 +659,24 @@ func NewPodTemplate(sp StsParams, inst v1alpha1.Instance) corev1.PodTemplateSpec
 				},
 				},
 			}},
+		},
+		{
+			Name: dbdaemonServerTLSVolume,
+			VolumeSource: corev1.VolumeSource{
+				Secret: &corev1.SecretVolumeSource{
+					SecretName:  fmt.Sprintf(DbdaemonServerTLSSecretName, sp.Inst.Name),
+					DefaultMode: &tlsSecretMode,
+				},
+			},
+		},
+		{
+			Name: dbdaemonClientTLSVolume,
+			VolumeSource: corev1.VolumeSource{
+				Secret: &corev1.SecretVolumeSource{
+					SecretName:  fmt.Sprintf(DbdaemonClientTLSSecretName, sp.Inst.Name),
+					DefaultMode: &tlsSecretMode,
+				},
+			},
 		},
 	}
 

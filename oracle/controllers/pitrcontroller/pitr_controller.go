@@ -285,6 +285,10 @@ func (r *PITRReconciler) ensureAgent(ctx context.Context, p *v1alpha1.PITR, i *v
 
 	options := []client.PatchOption{client.ForceOwnership, client.FieldOwner("pitr-controller")}
 	pitrLabel := map[string]string{controllers.PITRLabel: p.GetName()}
+	pitrPodLabels := map[string]string{
+		controllers.PITRLabel:         p.GetName(),
+		controllers.PITRInstanceLabel: i.GetName(),
+	}
 	instlabels := map[string]string{"instance": i.GetName()}
 	uid := controllers.DefaultUID
 	if i.Spec.DatabaseUID != nil {
@@ -302,12 +306,14 @@ func (r *PITRReconciler) ensureAgent(ctx context.Context, p *v1alpha1.PITR, i *v
 	// for now, PITR and DB instance are in the same namespace.
 	deployNS := p.GetNamespace()
 
+	dbdaemonSvcName := fmt.Sprintf(controllers.DbdaemonSvcName, i.GetName())
 	dbdaemonSvc := &corev1.Service{}
-	if err := r.Get(ctx, types.NamespacedName{Name: fmt.Sprintf(controllers.DbdaemonSvcName, i.GetName()), Namespace: i.GetNamespace()}, dbdaemonSvc); err != nil {
+	if err := r.Get(ctx, types.NamespacedName{Name: dbdaemonSvcName, Namespace: i.GetNamespace()}, dbdaemonSvc); err != nil {
 		return err
 	}
 	dbdaemonIP := dbdaemonSvc.Spec.ClusterIP
 	dbdaemonPort := consts.DefaultDBDaemonPort
+	dbdaemonTLSSecretMode := int32(0440)
 
 	svc := &corev1.Service{
 		TypeMeta:   metav1.TypeMeta{APIVersion: corev1.SchemeGroupVersion.String(), Kind: "Service"},
@@ -336,7 +342,7 @@ func (r *PITRReconciler) ensureAgent(ctx context.Context, p *v1alpha1.PITR, i *v
 			},
 			Template: corev1.PodTemplateSpec{
 				ObjectMeta: metav1.ObjectMeta{
-					Labels:    pitrLabel,
+					Labels:    pitrPodLabels,
 					Namespace: deployNS,
 				},
 				Spec: corev1.PodSpec{
@@ -356,6 +362,15 @@ func (r *PITRReconciler) ensureAgent(ctx context.Context, p *v1alpha1.PITR, i *v
 								},
 							},
 						},
+						{
+							Name: "dbdaemon-client-tls",
+							VolumeSource: corev1.VolumeSource{
+								Secret: &corev1.SecretVolumeSource{
+									SecretName:  fmt.Sprintf(controllers.DbdaemonClientTLSSecretName, i.GetName()),
+									DefaultMode: &dbdaemonTLSSecretMode,
+								},
+							},
+						},
 					},
 					Containers: []corev1.Container{
 						{
@@ -367,6 +382,8 @@ func (r *PITRReconciler) ensureAgent(ctx context.Context, p *v1alpha1.PITR, i *v
 								"--dbport=" + strconv.Itoa(dbdaemonPort),
 								"--dest=" + p.Spec.StorageURI,
 								"--port=" + strconv.Itoa(DefaultPITRAgentPort),
+								"--tls_dir=" + consts.DBDaemonTLSDir,
+								"--tls_server_name=" + dbdaemonSvcName,
 							},
 
 							Ports: []corev1.ContainerPort{
@@ -381,6 +398,11 @@ func (r *PITRReconciler) ensureAgent(ctx context.Context, p *v1alpha1.PITR, i *v
 									Name:      "log",
 									ReadOnly:  true,
 									MountPath: logDiskMount,
+								},
+								{
+									Name:      "dbdaemon-client-tls",
+									ReadOnly:  true,
+									MountPath: consts.DBDaemonTLSDir,
 								},
 							},
 						},

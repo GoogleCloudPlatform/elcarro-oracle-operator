@@ -32,6 +32,7 @@ go_library(
         "@com_google_cloud_go_secretmanager//apiv1/secretmanagerpb",
         "@io_k8s_api//apps/v1:apps",
         "@io_k8s_api//core/v1:core",
+        "@io_k8s_api//networking/v1:networking",
         "@io_k8s_apimachinery//pkg/api/resource",
         "@io_k8s_apimachinery//pkg/apis/meta/v1:meta",
         "@io_k8s_apimachinery//pkg/runtime",
@@ -65,8 +66,12 @@ go_test(
     deps = [
         "//common/api/v1alpha1",
         "//oracle/api/v1alpha1",
+        "//oracle/pkg/agents/consts",
+        "@com_github_go_logr_logr//:logr",
         "@io_k8s_api//core/v1:core",
+        "@io_k8s_api//networking/v1:networking",
         "@io_k8s_apimachinery//pkg/apis/meta/v1:meta",
+        "@io_k8s_apimachinery//pkg/runtime",
     ],
 )
 

@@ -33,6 +33,7 @@ import (
 	"google.golang.org/grpc"
 	"k8s.io/klog/v2"
 
+	"github.com/GoogleCloudPlatform/elcarro-oracle-operator/oracle/pkg/agents/common"
 	"github.com/GoogleCloudPlatform/elcarro-oracle-operator/oracle/pkg/agents/consts"
 	dbdpb "github.com/GoogleCloudPlatform/elcarro-oracle-operator/oracle/pkg/agents/oracle"
 	"github.com/GoogleCloudPlatform/elcarro-oracle-operator/oracle/pkg/database/dbdaemon"
@@ -43,7 +44,10 @@ const (
 	exitErrorCode = consts.DefaultExitErrorCode
 )
 
-var cdbNameFromYaml = flag.String("cdb_name", "GCLOUD", "Name of the CDB to create")
+var (
+	cdbNameFromYaml = flag.String("cdb_name", "GCLOUD", "Name of the CDB to create")
+	tlsDir          = flag.String("tls_dir", common.DefaultDBDaemonTLSDir(), "Directory containing mTLS credentials (ca.crt, tls.crt, tls.key)")
+)
 
 // A user running this program should not be root and
 // a primary group should be either dba or oinstall.
@@ -121,7 +125,13 @@ func main() {
 		os.Exit(exitErrorCode)
 	}
 
-	grpcSvr := grpc.NewServer()
+	creds, err := common.LoadServerMTLSCredentials(*tlsDir)
+	if err != nil {
+		klog.ErrorS(err, "failed to load mTLS credentials for dbdaemon", "tlsDir", *tlsDir)
+		os.Exit(exitErrorCode)
+	}
+
+	grpcSvr := grpc.NewServer(grpc.Creds(creds))
 	dbdaemonServer, err := dbdaemon.New(context.Background(), *cdbNameFromYaml)
 	if err != nil {
 		klog.ErrorS(err, "failed to execute dbdaemon.New")

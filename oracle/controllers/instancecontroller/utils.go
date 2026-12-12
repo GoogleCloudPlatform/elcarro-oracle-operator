@@ -42,6 +42,9 @@ import (
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	v1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/util/intstr"
 	"k8s.io/utils/pointer"
 	ctrl "sigs.k8s.io/controller-runtime"
@@ -379,6 +382,59 @@ func (r *InstanceReconciler) createDBLoadBalancer(ctx context.Context, inst *v1a
 	return svc, nil
 }
 
+func hasSecretKeys(s *corev1.Secret, keys ...string) bool {
+	for _, k := range keys {
+		if len(s.Data[k]) == 0 {
+			return false
+		}
+	}
+	return true
+}
+
+func (r *InstanceReconciler) ensureDBDaemonTLSSecrets(ctx context.Context, inst *v1alpha1.Instance) error {
+	serverName := fmt.Sprintf(controllers.DbdaemonServerTLSSecretName, inst.Name)
+	clientName := fmt.Sprintf(controllers.DbdaemonClientTLSSecretName, inst.Name)
+
+	existingServer := &corev1.Secret{}
+	serverErr := r.Get(ctx, types.NamespacedName{Name: serverName, Namespace: inst.Namespace}, existingServer)
+	if serverErr != nil && !apierrors.IsNotFound(serverErr) {
+		return serverErr
+	}
+	existingClient := &corev1.Secret{}
+	clientErr := r.Get(ctx, types.NamespacedName{Name: clientName, Namespace: inst.Namespace}, existingClient)
+	if clientErr != nil && !apierrors.IsNotFound(clientErr) {
+		return clientErr
+	}
+
+	if serverErr == nil && clientErr == nil &&
+		hasSecretKeys(existingServer, consts.DBDaemonCACertKey, consts.DBDaemonServerCertKey, consts.DBDaemonServerKeyKey) &&
+		hasSecretKeys(existingClient, consts.DBDaemonCACertKey, consts.DBDaemonClientCertKey, consts.DBDaemonClientKeyKey) {
+		return nil
+	}
+
+	serverSecret, clientSecret, err := controllers.NewDBDaemonTLSSecrets(inst, r.Scheme())
+	if err != nil {
+		return err
+	}
+
+	for _, desired := range []*corev1.Secret{serverSecret, clientSecret} {
+		target := &corev1.Secret{
+			ObjectMeta: metav1.ObjectMeta{
+				Name:      desired.Name,
+				Namespace: desired.Namespace,
+			},
+		}
+		if _, err := ctrl.CreateOrUpdate(ctx, r, target, func() error {
+			target.Type = desired.Type
+			target.Data = desired.Data
+			return ctrl.SetControllerReference(inst, target, r.Scheme())
+		}); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 func (r *InstanceReconciler) createDataplaneServices(ctx context.Context, inst v1alpha1.Instance, applyOpts []client.PatchOption) (dbDaemonSvc *corev1.Service, agentSvc *corev1.Service, err error) {
 	dbDaemonSvc, err = controllers.NewDBDaemonSvc(&inst, r.Scheme())
 	if err != nil {
@@ -386,6 +442,23 @@ func (r *InstanceReconciler) createDataplaneServices(ctx context.Context, inst v
 	}
 
 	if err := r.Patch(ctx, dbDaemonSvc, client.Apply, applyOpts...); err != nil {
+		return nil, nil, err
+	}
+
+	dbDaemonNetPol, err := controllers.NewDBDaemonNetworkPolicy(&inst, r.Scheme())
+	if err != nil {
+		return nil, nil, err
+	}
+
+	// The typed NetworkPolicy in k8s.io/api v0.25 always serializes an empty
+	// status, which API servers that dropped NetworkPolicy status reject
+	// during server-side apply. Apply it without the status field.
+	netPolObj, err := runtime.DefaultUnstructuredConverter.ToUnstructured(dbDaemonNetPol)
+	if err != nil {
+		return nil, nil, err
+	}
+	unstructured.RemoveNestedField(netPolObj, "status")
+	if err := r.Patch(ctx, &unstructured.Unstructured{Object: netPolObj}, client.Apply, applyOpts...); err != nil {
 		return nil, nil, err
 	}
 

@@ -37,6 +37,8 @@ var dbservice = flag.String("dbservice", "", "The DB service.")
 var dbport = flag.Int("dbport", 0, "The DB service port.")
 var dest = flag.String("dest", "", "The dest url to the replication destination location")
 var retentionDays = flag.Int("retentiondays", 7, "how long(in days) PITR need to retain redo logs")
+var tlsDir = flag.String("tls_dir", common.DefaultDBDaemonTLSDir(), "Directory containing mTLS client credentials for dbdaemon")
+var tlsServerName = flag.String("tls_server_name", "", "Expected TLS server name for dbdaemon (defaults to --dbservice)")
 
 func main() {
 	klog.InitFlags(nil)
@@ -55,7 +57,17 @@ func main() {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 
-	conn, err := common.DatabaseDaemonDialService(ctx, fmt.Sprintf("%s:%d", *dbservice, *dbport), grpc.WithBlock())
+	serverName := *tlsServerName
+	if serverName == "" {
+		serverName = *dbservice
+	}
+	creds, err := common.LoadClientMTLSCredentials(*tlsDir, serverName)
+	if err != nil {
+		klog.ErrorS(err, "PITR Agent failed to load dbdaemon mTLS credentials", "tlsDir", *tlsDir)
+		os.Exit(1)
+	}
+
+	conn, err := common.DatabaseDaemonDialService(ctx, fmt.Sprintf("%s:%d", *dbservice, *dbport), creds, grpc.WithBlock())
 	if err != nil {
 		klog.ErrorS(err, "PITR Agent failed to connect to dbdaemon")
 		os.Exit(1)
