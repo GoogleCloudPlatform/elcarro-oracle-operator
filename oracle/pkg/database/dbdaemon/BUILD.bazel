@@ -4,6 +4,7 @@ go_library(
     name = "dbdaemon",
     srcs = [
         "dbdaemon_server.go",
+        "rman_validation.go",
         "utils.go",
     ],
     importpath = "github.com/GoogleCloudPlatform/elcarro-oracle-operator/oracle/pkg/database/dbdaemon",
@@ -34,7 +35,10 @@ go_library(
 
 go_test(
     name = "dbdaemon_test",
-    srcs = ["dbdaemon_server_test.go"],
+    srcs = [
+        "dbdaemon_server_test.go",
+        "rman_validation_test.go",
+    ],
     embed = [":dbdaemon"],
     deps = [
         "//oracle/pkg/agents/oracle",
