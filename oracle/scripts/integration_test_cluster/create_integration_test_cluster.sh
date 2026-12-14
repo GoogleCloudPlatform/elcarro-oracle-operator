@@ -33,13 +33,13 @@ echo
 
 set -x #echo on
 time gcloud beta container clusters create "${PROW_CLUSTER}" \
---release-channel rapid \
+--release-channel regular \
 --machine-type="${MACHINE}" \
 --num-nodes="${INT_TEST_CLUSTER_NODE_COUNT}" \
 --zone="${PROW_CLUSTER_ZONE}" \
 --project="${PROW_PROJECT}" \
 --scopes "gke-default,compute-rw,cloud-platform,https://www.googleapis.com/auth/dataaccessauditlogging" \
---enable-gcfs \
+--no-enable-image-streaming \
 --workload-pool="${PROW_PROJECT}.svc.id.goog" \
 --enable-ip-alias \
 --create-subnetwork name="${PROW_CLUSTER}-subnet",range=/20 \
