@@ -45,6 +45,7 @@ const (
 	CreateInProgress  = "Create" + StatusInProgress
 
 	PITRLabel                   = "pitr"
+	PITRInstanceLabel           = "pitr-instance"
 	IncarnationLabel            = "incarnation"
 	ParentIncarnationLabel      = "parent-incarnation"
 	SCNAnnotation               = "scn"
@@ -61,6 +62,12 @@ var (
 	AgentSvcName = "%s-agent-svc"
 	// DbdaemonSvcName is a string template for dbdaemon service names.
 	DbdaemonSvcName = "%s-dbdaemon-svc"
+	// DbdaemonServerTLSSecretName is a string template for dbdaemon server mTLS secret names.
+	DbdaemonServerTLSSecretName = "%s-dbdaemon-server-tls"
+	// DbdaemonClientTLSSecretName is a string template for dbdaemon client mTLS secret names.
+	DbdaemonClientTLSSecretName = "%s-dbdaemon-client-tls"
+	// DbdaemonNetworkPolicyName is a string template for dbdaemon NetworkPolicy names.
+	DbdaemonNetworkPolicyName = "%s-dbdaemon-netpol"
 	// SvcEndpoint is a string template for service endpoints.
 	SvcEndpoint     = "%s.%s" // SvcName.namespaceName
 	sourceCidrRange = []string{"0.0.0.0/0"}
@@ -152,7 +159,22 @@ func (d *GRPCDatabaseClientFactory) New(ctx context.Context, r client.Reader, na
 		return nil, nil, err
 	}
 
-	conn, err := common.DatabaseDaemonDialService(ctx, fmt.Sprintf("%s:%d", svc.Spec.ClusterIP, consts.DefaultDBDaemonPort), grpc.WithBlock())
+	tlsSecretName := fmt.Sprintf(DbdaemonClientTLSSecretName, instName)
+	tlsSecret := &corev1.Secret{}
+	if err := r.Get(ctx, types.NamespacedName{Name: tlsSecretName, Namespace: namespace}, tlsSecret); err != nil {
+		return nil, nil, fmt.Errorf("failed to get dbdaemon client TLS secret %s/%s: %w", namespace, tlsSecretName, err)
+	}
+	creds, err := common.NewClientMTLSCredentials(
+		tlsSecret.Data[consts.DBDaemonCACertKey],
+		tlsSecret.Data[consts.DBDaemonClientCertKey],
+		tlsSecret.Data[consts.DBDaemonClientKeyKey],
+		dbservice,
+	)
+	if err != nil {
+		return nil, nil, fmt.Errorf("failed to build dbdaemon mTLS credentials from secret %s/%s: %w", namespace, tlsSecretName, err)
+	}
+
+	conn, err := common.DatabaseDaemonDialService(ctx, fmt.Sprintf("%s:%d", svc.Spec.ClusterIP, consts.DefaultDBDaemonPort), creds, grpc.WithBlock())
 	if err != nil {
 		return nil, func() error { return nil }, err
 	}

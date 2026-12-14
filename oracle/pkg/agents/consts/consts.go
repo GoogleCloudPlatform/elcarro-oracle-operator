@@ -40,6 +40,19 @@ const (
 	// DefaultDBDaemonPort is DB daemon's default port number.
 	DefaultDBDaemonPort = 3203
 
+	// DBDaemonTLSDir is the default directory containing mTLS credentials for dbdaemon gRPC.
+	DBDaemonTLSDir = "/etc/dbdaemon-tls"
+
+	// DBDaemonTLSDirEnv overrides DBDaemonTLSDir when set.
+	DBDaemonTLSDirEnv = "DBDAEMON_TLS_DIR"
+
+	// Secret data keys for dbdaemon mTLS credentials.
+	DBDaemonCACertKey     = "ca.crt"
+	DBDaemonServerCertKey = "tls.crt"
+	DBDaemonServerKeyKey  = "tls.key"
+	DBDaemonClientCertKey = "client.crt"
+	DBDaemonClientKeyKey  = "client.key"
+
 	// DefaultMonitoringAgentPort is the default port where the oracle exporter runs
 	DefaultMonitoringAgentPort = 9161
 

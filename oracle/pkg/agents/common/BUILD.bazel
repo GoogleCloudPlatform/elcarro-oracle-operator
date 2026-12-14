@@ -1,4 +1,4 @@
-load("@io_bazel_rules_go//go:def.bzl", "go_library")
+load("@io_bazel_rules_go//go:def.bzl", "go_library", "go_test")
 
 go_library(
     name = "common",
@@ -6,13 +6,28 @@ go_library(
         "connect.go",
         "dbdaemonlib.go",
         "socket.go",
+        "tls.go",
     ],
     importpath = "github.com/GoogleCloudPlatform/elcarro-oracle-operator/oracle/pkg/agents/common",
     visibility = ["//visibility:public"],
     deps = [
+        "//oracle/pkg/agents/consts",
         "@io_k8s_klog_v2//:klog",
         "@org_golang_google_grpc//:go_default_library",
+        "@org_golang_google_grpc//credentials",
         "@org_golang_google_grpc//credentials/local",
+    ],
+)
+
+go_test(
+    name = "common_test",
+    srcs = ["tls_test.go"],
+    embed = [":common"],
+    deps = [
+        "//oracle/pkg/agents/consts",
+        "@org_golang_google_grpc//:go_default_library",
+        "@org_golang_google_grpc//credentials",
+        "@org_golang_google_grpc//credentials/insecure",
     ],
 )
 

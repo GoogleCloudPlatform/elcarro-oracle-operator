@@ -6,6 +6,7 @@ go_library(
     importpath = "github.com/GoogleCloudPlatform/elcarro-oracle-operator/oracle/cmd/dbdaemon",
     visibility = ["//visibility:private"],
     deps = [
+        "//oracle/pkg/agents/common",
         "//oracle/pkg/agents/consts",
         "//oracle/pkg/agents/oracle",
         "//oracle/pkg/database/dbdaemon",

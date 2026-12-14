@@ -20,7 +20,10 @@ import (
 	"time"
 
 	"google.golang.org/grpc"
+	"google.golang.org/grpc/credentials"
 	"google.golang.org/grpc/credentials/local"
+
+	"github.com/GoogleCloudPlatform/elcarro-oracle-operator/oracle/pkg/agents/consts"
 )
 
 var (
@@ -37,11 +40,15 @@ func withTimeout(ctx context.Context, timeOut time.Duration) (context.Context, c
 	return context.WithTimeout(ctx, timeOut)
 }
 
-// DatabaseDaemonDialLocalhost connects to a local Database Daemon via gRPC.
+// DatabaseDaemonDialLocalhost connects to a local Database Daemon via mTLS gRPC.
 func DatabaseDaemonDialLocalhost(ctx context.Context, port int, opts ...grpc.DialOption) (*grpc.ClientConn, error) {
 	ctxDial, cancel := withTimeout(ctx, callTimeout)
 	defer cancel()
-	finalOpts := append([]grpc.DialOption{grpc.WithTransportCredentials(local.NewCredentials())}, opts...)
+	creds, err := LoadClientMTLSCredentials(DefaultDBDaemonTLSDir(), consts.Localhost)
+	if err != nil {
+		return nil, fmt.Errorf("DatabaseDaemonDialLocalhost: %w", err)
+	}
+	finalOpts := append([]grpc.DialOption{grpc.WithTransportCredentials(creds)}, opts...)
 	return grpc.DialContext(ctxDial, fmt.Sprintf("localhost:%d", port), finalOpts...)
 }
 
@@ -54,10 +61,13 @@ func DatabaseDaemonDialSocket(ctx context.Context, socket string, opts ...grpc.D
 	return grpc.DialContext(ctxDial, endpoint, finalOpts...)
 }
 
-// DatabaseDaemonDialService connects to Database Service via gRPC.
-func DatabaseDaemonDialService(ctx context.Context, serviceAndPort string, opts ...grpc.DialOption) (*grpc.ClientConn, error) {
+// DatabaseDaemonDialService connects to Database Service via mTLS gRPC.
+func DatabaseDaemonDialService(ctx context.Context, serviceAndPort string, creds credentials.TransportCredentials, opts ...grpc.DialOption) (*grpc.ClientConn, error) {
+	if creds == nil {
+		return nil, fmt.Errorf("DatabaseDaemonDialService: mTLS credentials are required")
+	}
 	ctxDial, cancel := withTimeout(ctx, callTimeoutNetwork)
 	defer cancel()
-	finalOpts := append([]grpc.DialOption{grpc.WithInsecure()}, opts...)
+	finalOpts := append([]grpc.DialOption{grpc.WithTransportCredentials(creds)}, opts...)
 	return grpc.DialContext(ctxDial, serviceAndPort, finalOpts...)
 }
