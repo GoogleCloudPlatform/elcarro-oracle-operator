@@ -1358,6 +1358,10 @@ func (s *Server) RunRMAN(ctx context.Context, req *dbdpb.RunRMANRequest) (*dbdpb
 		klog.InfoS("RunRMAN", "request", req)
 	}
 
+	if err := validateRMANRequest(req); err != nil {
+		return nil, err
+	}
+
 	s.databaseSid.RLock()
 	defer s.databaseSid.RUnlock()
 	if err := os.Setenv("ORACLE_SID", s.databaseSid.val); err != nil {
@@ -1376,9 +1380,6 @@ func (s *Server) RunRMAN(ctx context.Context, req *dbdpb.RunRMANRequest) (*dbdpb
 	}
 
 	scripts := req.GetScripts()
-	if len(scripts) < 1 {
-		return nil, fmt.Errorf("RunRMAN requires at least 1 script to run, provided: %d", len(scripts))
-	}
 	var res []string
 	for _, script := range scripts {
 		var args []string
@@ -1418,6 +1419,9 @@ func (s *Server) RunRMAN(ctx context.Context, req *dbdpb.RunRMANRequest) (*dbdpb
 
 // RunRMANAsync turns RunRMAN into an async call.
 func (s *Server) RunRMANAsync(ctx context.Context, req *dbdpb.RunRMANAsyncRequest) (*lropb.Operation, error) {
+	if err := validateRMANRequest(req.GetSyncRequest()); err != nil {
+		return nil, err
+	}
 	job, err := lro.CreateAndRunLROJobWithID(ctx, req.GetLroInput().GetOperationId(), "RMAN", s.lroServer,
 		func(ctx context.Context) (proto.Message, error) {
 			return s.RunRMAN(ctx, req.SyncRequest)
